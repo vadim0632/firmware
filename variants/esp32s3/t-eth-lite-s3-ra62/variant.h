@@ -1,5 +1,8 @@
 #pragma once
 
+#include <SPI.h>
+#include <ETH.h>
+
 #define BUTTON_PIN 0
 #define BUTTON_NEED_PULLUP
 
@@ -8,8 +11,7 @@
 
 // === Ethernet W5500 для ESP32-S3 (T-ETH-Lite) ===
 #define USE_WS5500
-#define ETH_SPI_HOST SPI3_HOST
-#define ETH_SCK_PIN 10
+#define ETH_SCLK_PIN 10
 #define ETH_MISO_PIN 11
 #define ETH_MOSI_PIN 12
 #define ETH_CS_PIN 9
