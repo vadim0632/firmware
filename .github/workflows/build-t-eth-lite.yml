@@ -2,6 +2,9 @@ name: Build T-ETH-Lite S3 RA62
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - t-eth-lite
 
 jobs:
   build:
