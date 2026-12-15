@@ -35,14 +35,17 @@ int32_t DeviceTelemetryModule::runOnce()
         sendTelemetry();
         if (transmitHistory)
             transmitHistory->setLastSentToMesh(TX_HISTORY_KEY_DEVICE_TELEMETRY);
-    } else if (service->isToPhoneQueueEmpty()) {
+    } else if (service->hasToPhoneRoomForTelemetry()) {
         // Just send to phone when it's not our time to send to mesh yet
-        // Only send while queue is empty (phone assumed connected)
-        sendTelemetry(NODENUM_BROADCAST, true);
+        // Only while the to-phone queue has room (a client is draining it)
+        // Local stats are due every 15 min and go first, so a queue that keeps only one slot for telemetry cannot
+        // starve them; the reading then waits a minute
         if (lastSentStatsToPhone == 0 || Throttle::hasElapsed(lastSentStatsToPhone, sendStatsToPhoneIntervalMs)) {
             sendLocalStatsToPhone();
-            lastSentStatsToPhone = Time::getMillis();
+            lastSentStatsToPhone = Time::skipZero(Time::getMillis());
         }
+        if (service->hasToPhoneRoomForTelemetry())
+            sendTelemetry(NODENUM_BROADCAST, true);
     }
     return sendToPhoneIntervalMs;
 }
@@ -50,6 +53,11 @@ int32_t DeviceTelemetryModule::runOnce()
 bool DeviceTelemetryModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshtastic_Telemetry *t)
 {
     if (t->which_variant == meshtastic_Telemetry_device_metrics_tag) {
+        // A request sets the variant with no fields: it is not a reading, so it must not replace the sender's metrics.
+        // ProtobufModule zeroes the struct before decoding, so an empty one compares equal to init_zero.
+        static const meshtastic_DeviceMetrics empty = meshtastic_DeviceMetrics_init_zero;
+        if (memcmp(&t->variant.device_metrics, &empty, sizeof(empty)) == 0)
+            return false;
 #if defined(DEBUG_PORT) && !defined(DEBUG_MUTE)
         const char *sender = getSenderShortName(mp);
 
@@ -131,8 +139,10 @@ meshtastic_Telemetry DeviceTelemetryModule::getLocalStatsTelemetry()
     telemetry.variant.local_stats.num_online_nodes = numOnlineNodes;
     telemetry.variant.local_stats.num_total_nodes = nodeDB->getNumMeshNodes();
     if (RadioLibInterface::instance) {
-        RadioLibInterface::instance->updateNoiseFloor();
-        telemetry.variant.local_stats.noise_floor = RadioLibInterface::instance->getAverageNoiseFloor();
+        // No presence bit: leave zero-init when no valid sample exists instead of publishing
+        // NOISE_FLOOR_DEFAULT as a real reading.
+        if (RadioLibInterface::instance->hasNoiseFloorSamples())
+            telemetry.variant.local_stats.noise_floor = RadioLibInterface::instance->getAverageNoiseFloor();
         telemetry.variant.local_stats.num_packets_tx = RadioLibInterface::instance->txGood;
         telemetry.variant.local_stats.num_packets_rx = RadioLibInterface::instance->rxGood + RadioLibInterface::instance->rxBad;
         telemetry.variant.local_stats.num_packets_rx_bad = RadioLibInterface::instance->rxBad;

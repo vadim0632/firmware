@@ -20,6 +20,9 @@
                                 to us, and every duplicate relay copy.
     logAirtime(RX_ALL_LOG, ms)  one per reception that could NOT be parsed -
                                 failed CRC, truncated, region unset, collision
+    reportRadioUtilization()    a remote radio's own two percentages (a
+                                transparent-mode device); while fresh they
+                                replace this node's readings, see below
     elapsed time                Time::getUptimeSecs(), read by syncNow() on
                                 every public entry point. The only input that
                                 removes airtime.
@@ -34,6 +37,8 @@
   OUTPUTS:
 
     channelUtilizationPercent()  % of the last 60s busy, all three types
+    smoothedChannelUtilizationPercent()
+                                 the same, behind a ~21 min EMA folded per bucket
     utilizationTXPercent()       % of the last hour we transmitted
     isTxAllowedChannelUtil()     gate on the former, 40% or 25% "polite"
     isTxAllowedAirUtil()         gate on the latter, at HALF the duty cycle
@@ -77,6 +82,9 @@
 */
 
 #define CHANNEL_UTILIZATION_PERIODS 6
+// EMA weight per crossed 10 s bucket: 1/128 is a time constant of about 21 minutes, so one busy
+// or quiet minute cannot move the smoothed figure far.
+#define CHANNEL_UTILIZATION_EMA_DIVISOR 128
 #define SECONDS_PER_PERIOD 3600
 #define PERIODS_TO_LOG 8
 #define MINUTES_IN_HOUR 60
@@ -130,6 +138,9 @@ class AirTime : private concurrency::OSThread
 
     void logAirtime(reportTypes reportType, uint32_t airtime_ms);
     float channelUtilizationPercent();
+    /// channelUtilizationPercent() behind an EMA advanced by elapsed time, for a caller that must
+    /// judge load from a trend rather than from one 60-second window.
+    float smoothedChannelUtilizationPercent();
     float utilizationTXPercent();
 
     /// Compatibility shim: no caller in the tree, kept for out-of-tree ones.
@@ -146,6 +157,13 @@ class AirTime : private concurrency::OSThread
     uint8_t getSilentMinutes(float txPercent, float dutyCycle);
     bool isTxAllowedChannelUtil(bool polite = false);
     bool isTxAllowedAirUtil();
+
+    /// A radio that measures its own airtime (a transparent-mode device) reports it here. For
+    /// RADIO_REPORT_MAX_AGE_SECS after each report it replaces both percentages computed from this node's own log.
+    void reportRadioUtilization(float channelUtilPercent, float txUtilPercent);
+    /// Forget the last report, e.g. when that radio goes away; this node's own log applies again at once.
+    void clearRadioUtilization();
+    static constexpr uint32_t RADIO_REPORT_MAX_AGE_SECS = 180;
 
   private:
     concurrency::Lock lock;
@@ -182,7 +200,20 @@ class AirTime : private concurrency::OSThread
 
         // Modular rings: index is absolute phase, (uptime secs / period) % N, never age.
         uint32_t channelUtilization[CHANNEL_UTILIZATION_PERIODS] = {0}; // 6 x 10s
-        uint32_t utilizationTX[MINUTES_IN_HOUR] = {0};                  // 60 x 60s, our TX only
+
+        // EMA over channelUtilization, folded in syncNow() once per crossed 10 s bucket so its
+        // time constant follows elapsed time rather than how often a caller happens to ask.
+        float channelUtilAvg = 0.0f;
+        bool hasChannelUtilSample = false;
+        uint32_t utilizationTX[MINUTES_IN_HOUR] = {0}; // 60 x 60s, our TX only
+
+        // The last reportRadioUtilization(): the radio saw failed receptions and refused frames this log cannot.
+        bool hasRadioReport = false;
+        uint32_t radioReportSecs = 0; // secSinceBoot when it arrived
+        float radioChannelUtil = 0.0f;
+        float radioTxUtil = 0.0f;
+        bool radioReportFresh(const Held &) const;
+        bool radioReportFreshAt(uint32_t secs, const Held &) const;
 
         // Hour crossings rotated but not yet traced. The core cannot log its own rotations: it
         // only ever runs under the lock, and DEBUG_PORT.log() blocks on a UART write. runOnce()
@@ -198,6 +229,15 @@ class AirTime : private concurrency::OSThread
 
         void logAirtime(reportTypes reportType, uint32_t airtime_ms, const Held &);
         float channelUtilizationPercent(const Held &);
+        /// The bucket sum, or a fresh radio report in its place, so the EMA syncNow() folds follows the
+        /// radio too. syncNow() cannot reach it through channelUtilizationPercent(), which would re-enter it.
+        float channelUtilizationPercentRaw(const Held &);
+        /// This node's own bucket sum, ignoring any radio report.
+        float localChannelUtilizationPercent(const Held &);
+        float smoothedChannelUtilizationPercent(const Held &);
+        /// Fold `steps` readings of `sample` into channelUtilAvg. Power by squaring, so a
+        /// multi-day sleep decays by the time elapsed in at most 32 multiplications.
+        void foldChannelUtil(float sample, uint32_t steps, const Held &);
         float utilizationTXPercent(const Held &);
         bool airtimeReport(reportTypes reportType, uint32_t *out, size_t count, const Held &);
         uint8_t getSilentMinutes(float txPercent, float dutyCycle, const Held &);
