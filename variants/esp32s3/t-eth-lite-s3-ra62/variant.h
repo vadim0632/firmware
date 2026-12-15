@@ -10,6 +10,7 @@
 #define I2C_SCL 20
 
 // === Ethernet W5500 для ESP32-S3 (T-ETH-Lite) ===
+#define HAS_ETHERNET 1
 #define USE_WS5500
 #define ETH_SCLK_PIN 10
 #define ETH_MISO_PIN 11
@@ -33,3 +34,4 @@
 
 #define SX126X_DIO2_AS_RF_SWITCH
 #define SX126X_DIO3_TCXO_VOLTAGE 1.8
+
