@@ -1,7 +1,7 @@
 #pragma once
 
 #include <SPI.h>
-#include <ETH.h>
+#include <ETHClass2.h>
 
 #define BUTTON_PIN 0
 #define BUTTON_NEED_PULLUP
